@@ -180,7 +180,8 @@ them all.
 ## Findings
 
 Tested 2026-10-06 against gateway 2.26.0 and 2026-10-09 against 2.27.0, on EKS in two lab tenants, with the same
-results. Namespace wildcards, CIDRs and webhook URLs were added 2026-10-13 (2.27.0). Everything below was observed through the API and the probe, except where marked *(image inspection)* or
+results. Namespace wildcards, CIDRs and webhook URLs were added 2026-10-13 (2.27.0), secret reference Vault addresses
+2026-12-04 (2.35.0). Everything below was observed through the API and the probe, except where marked *(image inspection)* or
 *(2.26.0 only)*.
 
 The control plane checks the SCM list when an integration is saved. The gateway checks only `TRUSTED_CUSTOM_HOSTS`,
@@ -231,6 +232,8 @@ What this means:
 - **One entry per namespace and form.** `*.<ns>.svc` trusts every Service in that namespace as `<svc>.<ns>.svc`, so new Services need no gateway change. Wildcards match the name as written: `<svc>.<ns>` needs `*.<ns>` as well, and a trusted name passes although it resolves to a private ClusterIP. There's no range form: IPs need exact entries.
 - **SCM accepts integrations that can never work.** It saves `.svc.cluster.local` hosts with no list entry, and `*.compute.internal` hosts once listed, but the gateway always refuses them.
 - **Don't trust loopback.** `127.0.0.1` or `localhost` in `TRUSTED_CUSTOM_HOSTS` (plus an SCM entry) lets an integration reach whatever listens on the gateway pod's own loopback.
+- **Secret reference Vault addresses are different too** (2.35.0): trusted `.svc.cluster.local` names work there; see
+  below.
 - **MCP is different.** *(2.26.0 only)* In the same deployment, MCP servers on `*.<gateway-namespace>.svc.cluster.local` work through the gateway's MCP endpoint with an env wildcard, so this denylist doesn't apply to the MCP path. Not tested further here.
 
 **Webhook guardrail URLs (gateway)**
@@ -259,6 +262,25 @@ So webhook URLs follow the same call rules as integration custom hosts: `TRUSTED
 `cluster.local` block applies (unlike MCP, an env wildcard doesn't get past it). Address an in-cluster webhook as
 `<svc>.<ns>.svc` or `<svc>.<ns>` with an exact env entry, or `*.<ns>.svc` / `*.<ns>` for the whole namespace. The difference is that SCM has no save-time check, so a
 private-IP webhook needs only the env entry.
+
+**Secret reference Vault address (gateway)**
+
+Tested 2026-12-04 against 2.35.0 on EKS: a `hashicorp_vault` secret reference (`vault_auth_type: kubernetes`) whose
+`vault_addr` points at a Vault-compatible Service in the cluster, mapped into an MCP integration. Not run with this
+kit's mock; one run, one entry per form.
+
+| `vault_addr` host | In env (exact entry) | Result |
+|---|---|---|
+| `<svc>.<ns>.svc` | yes | resolved |
+| `<svc>.<ns>.svc.cluster.local` | yes | **resolved** |
+| `<svc>.<ns>` | no | refused: `SSRF block: DNS resolution rejected`, then `HashiCorp Vault Kubernetes auth error: fetch failed` |
+
+- `TRUSTED_CUSTOM_HOSTS` decides here too, but the `cluster.local` block **doesn't apply**: a trusted
+  `.svc.cluster.local` Vault address works, unlike integration custom hosts and webhook URLs. *(image inspection)* The
+  Vault fetch uses the gateway's SSRF-checking DNS lookup but not the suffix denylist.
+- A refused Vault address isn't an error to the client: the gateway logs it and skips the mapping, and the request goes
+  upstream without the mapped value.
+- Not tested: wildcard entries, private IP literals, Azure Key Vault URLs.
 
 ## Future work
 

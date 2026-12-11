@@ -23,7 +23,8 @@ spec:
           env:
             - {name: CELL, value: __CELL__}
             - {name: PORT, value: "8080"}
-          ports: [{containerPort: 8080}]
+            - {name: PORT2, value: "9000"}   # second listener: a blocked non-HTTP port, for the port cells
+          ports: [{containerPort: 8080}, {containerPort: 9000}]
           readinessProbe:
             tcpSocket: {port: 8080}
             periodSeconds: 5
@@ -44,4 +45,4 @@ metadata:
   labels: {app: aigw-private-hosts-mock, cell: __CELL__}
 spec:
   selector: {app: aigw-private-hosts-mock, cell: __CELL__}
-  ports: [{port: 80, targetPort: 8080}]
+  ports: [{name: http, port: 80, targetPort: 8080}, {name: alt, port: 9000, targetPort: 9000}]

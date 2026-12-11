@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # deploy.sh — deploy the mock cells and print their addresses (run wherever kubectl can reach the gateway cluster).
 #   KCTX=<context> [NS=aigw-mock] [CELLS="none scm env both"] bash deploy.sh > hosts.tsv
+# Cells port and portx (CELLS="port portx") also get -9000 forms: the same addresses on port 9000, a blocked non-HTTP port.
 # stdout: one TSV line per cell and host form: cell form url host   (logs go to stderr). vpc-dns is emitted on AWS only.
 # The namespace must not be covered by an existing TRUSTED_CUSTOM_HOSTS wildcard (e.g. *.<gateway-namespace>.svc.cluster.local).
 set -euo pipefail
@@ -28,4 +29,11 @@ for c in $CELLS; do
     "$c" svc-ns "http://mock-$c.$NS/v1" "mock-$c.$NS" \
     "$c" pod-ip "http://$pod_ip:8080/v1" "$pod_ip"
   if [ "$provider" = aws ]; then printf '%s\t%s\t%s\t%s\n' "$c" vpc-dns "http://$vpc_dns:8080/v1" "$vpc_dns"; fi
+  case $c in port|portx)
+    printf '%s\t%s\t%s\t%s\n' \
+      "$c" svc-ip-9000 "http://$svc_ip:9000/v1" "$svc_ip" \
+      "$c" svc-short-9000 "http://mock-$c.$NS.svc:9000/v1" "mock-$c.$NS.svc" \
+      "$c" svc-ns-9000 "http://mock-$c.$NS:9000/v1" "mock-$c.$NS" \
+      "$c" pod-ip-9000 "http://$pod_ip:9000/v1" "$pod_ip" ;;
+  esac
 done

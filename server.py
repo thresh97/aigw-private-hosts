@@ -9,6 +9,7 @@ stdout: cell, host, method, path, model, and header names with masked values.
 
 import json
 import os
+import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -65,4 +66,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    port2 = os.environ.get("PORT2")  # optional second listener (the blocked-port cells use 9000), same handler
+    if port2:
+        threading.Thread(target=ThreadingHTTPServer(("", int(port2)), Handler).serve_forever, daemon=True).start()
     ThreadingHTTPServer(("", int(os.environ.get("PORT", "8080"))), Handler).serve_forever()

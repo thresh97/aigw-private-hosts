@@ -15,23 +15,36 @@
 # hosts.tsv comes from deploy.sh: cell form url host. Cells: none (no list), scm (SCM list only), env (env var only),
 # both. Wildcard cells, each deployed in its own namespace: wsvc (env *.<ns>.svc), wns (env *.<ns>), wcidr (env
 # <ip>/$CIDR_BITS for its ClusterIP and pod IP, default 32; SCM gets the exact IPs so its integrations save).
+# Blocked-port cells (gateway 2.36.0+), deployed together with CELLS="port portx": every address is also given on port
+# 9000 (forms *-9000). port: env has the bare hosts only. portx: env has the bare hosts and exact host:9000 entries.
+# SCM gets the IPs of both, so every integration saves. Env: AIRS_TENANT pins the airs-cli tenant (recommended).
 # Env: MGMT_CREDS_FILE (airs-cli tenant config JSON: mgmtClientId/Secret/TsgId), WS_ID (workspace UUID the probe's
 # gateway key uses), PUBLIC_URL (control, default https://httpbin.org/anything), PUBLIC_WEBHOOK_URL (webhook control,
 # default the same), TAG, CIDR_BITS, STATE (key secrets and ids, default ~/.local/state/aigw-private-hosts; never
 # commit or copy it).
 set -euo pipefail
 : "${MGMT_CREDS_FILE:?set MGMT_CREDS_FILE (airs-cli tenant config JSON)}"
-TSG=$(jq -r .mgmtTsgId "$MGMT_CREDS_FILE")
+cred() {  # one field of the tenant config: airs-cli 9.x tenant TOML, or the older JSON
+  case $MGMT_CREDS_FILE in
+    *.toml) sed -nE "s/^$1[[:space:]]*=[[:space:]]*\"?([^\"]*)\"?[[:space:]]*\$/\1/p" "$MGMT_CREDS_FILE" | head -1 ;;
+    *) jq -r ".$1" "$MGMT_CREDS_FILE" ;;
+  esac
+}
+TSG=$(cred mgmtTsgId)
 TAG=${TAG:-aigw-private-hosts}
 PUBLIC_URL=${PUBLIC_URL:-https://httpbin.org/anything}
 ALLOW=https://api.apps.paloaltonetworks.com/ai_gw/admin/v2/egress-allowlist
-AI=(airs-cli --quiet aigateway integrations)
-GW=(airs-cli --quiet aigateway)
+# airs-cli 9.x renamed the `aigateway` command group to `gateway`; AIRS_TENANT (optional) pins the registered tenant so a
+# different selected tenant is never touched by accident.
+GRP=aigateway; airs-cli aigateway --help >/dev/null 2>&1 || GRP=gateway
+TEN=(); [ -z "${AIRS_TENANT:-}" ] || TEN=(--tenant "$AIRS_TENANT")
+AI=(airs-cli --quiet "$GRP" ${TEN[@]+"${TEN[@]}"} integrations)
+GW=(airs-cli --quiet "$GRP" ${TEN[@]+"${TEN[@]}"})
 STATE=${STATE:-$HOME/.local/state/aigw-private-hosts}
 
 token() {  # SCM bearer token; stays in the caller's variable, never printed
   curl -s -X POST https://auth.apps.paloaltonetworks.com/oauth2/access_token \
-    -u "$(jq -r .mgmtClientId "$MGMT_CREDS_FILE"):$(jq -r .mgmtClientSecret "$MGMT_CREDS_FILE")" \
+    -u "$(cred mgmtClientId):$(cred mgmtClientSecret)" \
     -d grant_type=client_credentials -d "scope=tsg_id:$TSG" | jq -r '.access_token // empty'
 }
 int_id() { "${AI[@]}" list --output json 2>/dev/null | jq -r --arg s "$1" '.[] | select(.slug == $s) | .id'; }
@@ -39,7 +52,7 @@ int_id() { "${AI[@]}" list --output json 2>/dev/null | jq -r --arg s "$1" '.[] |
 case ${1:-} in
   scm-add)
     tok=$(token)
-    awk -F'\t' '$1 == "scm" || $1 == "both" || ($1 == "wcidr" && $2 ~ /-ip$/) {print $4}' "$2" | sort -u | while read -r h; do
+    awk -F'\t' '$1 == "scm" || $1 == "both" || ($1 == "wcidr" && $2 ~ /-ip$/) || (($1 == "port" || $1 == "portx") && $2 ~ /-ip/) {print $4}' "$2" | sort -u | while read -r h; do
       code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$ALLOW" -H "Authorization: Bearer $tok" \
         -H 'Content-Type: application/json' -d "$(jq -nc --arg d "$h" --arg t "$TAG" '{domain: $d, description: $t}')")
       printf 'scm-add\t%s\t%s\n' "$h" "$code"
@@ -56,6 +69,7 @@ case ${1:-} in
       function ip(x) { return sprintf("%d.%d.%d.%d", int(x / 16777216) % 256, int(x / 65536) % 256, int(x / 256) % 256, x % 256) }
       { h = $4
         if ($1 == "env" || $1 == "both") out[h] = 1
+        else if ($1 == "port" || $1 == "portx") { out[h] = 1; if ($1 == "portx" && $2 ~ /-9000$/) out[h ":9000"] = 1 }
         else if (($1 == "wsvc" && $2 == "svc-short") || ($1 == "wns" && $2 == "svc-ns")) { sub(/^[^.]*\./, "", h); out["*." h] = 1 }
         else if ($1 == "wcidr" && $2 ~ /-ip$/) { size = 2 ^ (32 - bits); lo[++r] = int(n(h) / size) * size; out[ip(lo[r]) "/" bits] = 1 }
         else if (h ~ /^[0-9.]+$/) other[h] = $1 }

@@ -17,6 +17,8 @@ run order. Gateway-side validation rules are documented in
 - **Gateway:** step 5 changes `TRUSTED_CUSTOM_HOSTS` and redeploys the hybrid gateway. That's a change to a shared
   data plane, so get the operator's go-ahead first and revert it at cleanup.
 
+- **`retest.sh egress-public`** adds and removes org allowlist entries described `kbp-<run id>` and integrations named `kbp-<run id>-<n>`; its exit trap deletes only those.
+
 ## Rules
 
 - **Secrets.**

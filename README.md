@@ -157,6 +157,12 @@ the name or the address it resolves to). `matrix.sh env` warns if a `wcidr` rang
 | 7. Optional: remove the SCM entries, probe and edit again | both | `matrix.sh scm-del`, then `probe.sh … after-scm-del` and `matrix.sh edit > results/edit.tsv` |
 | 8. Clean up | all | revert the env var and redeploy; `matrix.sh scm-del`; `matrix.sh cleanup`; `KCTX=<ctx> bash teardown.sh` (and `NS=aigw-mock-<cell>` for each wildcard cell) |
 
+**Blocked-port and IP-literal re-test (gateway 2.36.0 and later).** These scenarios check the 2.36.0 changes: a private target on a blocked non-HTTP port needs an exact `host:port` entry, requests sent straight to an IP are checked at connection time, and custom hosts must be on the SCM egress allowlist.
+
+- Blocked port: `CELLS="port portx" KCTX=<ctx> bash deploy.sh >> hosts.tsv` adds two cells whose addresses are also served on port 9000 (`*-9000` forms). `matrix.sh env` puts the bare hosts in the env output for both, plus exact `host:9000` entries for `portx` only. Then run steps 2 to 6 as usual: `port` shows a trusted host on a blocked port without a port entry, `portx` shows it with one.
+- IP literal: `GW_URL=… GW_KEY=… bash retest.sh ip-literal hosts.tsv before-env` (and `after-env`) sends the `none` and `env` cells' IPs as an inline `x-portkey-custom-host`, with no saved integration.
+- Public host off the SCM allowlist: `MGMT_CREDS_FILE=… bash retest.sh egress-public` saves a public custom host with and without an allowlist entry. It names its objects `kbp-<run id>-<n>` and removes them on exit.
+
 The `matrix.sh save` output records whether SCM accepted each custom host, and the reason when it refused. In `probe.sh`
 output, each row is `reached` (the mock answered), `refused` (the gateway returned "Invalid custom host", or for a
 webhook "rejected by SSRF policy") or `error` (for example the gateway's DNS-rebinding block, a name that doesn't

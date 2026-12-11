@@ -54,7 +54,7 @@ In practice:
 | In-cluster service as `<svc>.<ns>.svc` or `<svc>.<ns>` | not needed | **required** |
 | Private DNS name outside the gateway denylist (e.g. `.corp`, `.lan`) | **required** (to save) | **required** (to call)¹ |
 | `*.svc.cluster.local`, `*.compute.internal`, `*.ec2.internal` | `cluster.local` saves without an entry; the others need one | **never works**: the gateway refuses these even when trusted |
-| Public host | not needed | not needed |
+| Public host | **may be required** (see below: newer SCM behaviour) | not needed |
 
 ¹ With an env entry, the gateway passed its trust check for `.corp`, `.lan` and `.internal` names but stopped at DNS
 lookup (the test names don't exist), so no request was actually delivered for this row.
@@ -198,7 +198,7 @@ the egress allowlist; `TRUSTED_CUSTOM_HOSTS` is its only custom-host trust setti
 
 | Custom host | Without an SCM entry | With an SCM entry |
 |---|---|---|
-| Public hostname or public IP | saved | – |
+| Public hostname or public IP | saved (2026-10; since then refused, see [Changes since 2.35.0](#changes-since-2350-release-notes-and-docs-not-yet-tested)) | – |
 | Private IP (ClusterIP, pod IP), `127.0.0.1` | refused (AB01) | saved (exact IP only; a neighbouring IP is still refused) |
 | `*.svc`, `*.svc.cluster.local`, `<svc>.<ns>` | saved | – |
 | `*.compute.internal`, `*.ec2.internal`, other `.internal`, `.corp`, `.lan`, `localhost` | refused (AB01) | saved (exact or `*.` wildcard; `*.example.corp` also matched `example.corp`) |
@@ -287,6 +287,17 @@ kit's mock; one run, one entry per form.
 - A refused Vault address isn't an error to the client: the gateway logs it and skips the mapping, and the request goes
   upstream without the mapped value.
 - Not tested: wildcard entries, private IP literals, Azure Key Vault URLs.
+
+### Changes since 2.35.0 (release notes and docs, not yet tested)
+
+From the gateway release notes for 2.35.0 (2026-12-03) and 2.36.0 (2026-12-10) and the [custom hosts docs](https://portkey.ai/docs/product/ai-gateway/custom-hosts) as updated on 2026-12-10. None of this has been re-tested with this kit yet; the scenarios for it are prepared (`retest.sh`, the `port`/`portx` cells).
+
+- **Public hosts and the SCM list.** The docs now say a custom host saved on a provider, model or config must be on the org's egress allowlist, public hosts included. In one lab tenant on 2026-12-07 an MCP integration with a public URL was refused (AB01) until its host was added, while public hosts the allowlist had been seeded with (entries described "Seeded from existing configuration") saved. The 2026-10 result above ("public host: saved") predates this.
+- **IP literals are checked when the connection opens (2.36.0).** Requests sent straight to an IP address get the same private-network checks as hostnames at connection time; a private IP needs a `TRUSTED_CUSTOM_HOSTS` entry. This kit already saw private IPs refused without one (request-time check).
+- **Blocked ports (2.36.0).** A private target on a blocked non-HTTP port (for example 9000, 9200, 5432, 6379) needs the exact `<host>:<port>` in `TRUSTED_CUSTOM_HOSTS`, even for a hostname that's already trusted; an exact `host:port` entry is a new entry format. HTTP ports (80, 443, 8000, 8080, 8443) are unaffected, which covers this kit's mock (8080).
+- **Built-in provider endpoints.** `TRUSTED_CUSTOM_HOSTS` entries are merged with a built-in list of provider endpoints the gateway always trusts (Bedrock, Azure OpenAI, Vertex AI, the AIRS API and others), so a provider reached over PrivateLink or a private endpoint needs no entry. Hostnames you configure yourself (VPC endpoint URLs, FIPS or sovereign-cloud hosts) still do.
+- **MCP auth URLs (2.35.0, 2.36.0).** The gateway checks the auth URLs configured on an MCP server (authorize, token, registration, revocation, JWT introspection, JWKS) and, from 2.36.0, OAuth URLs a server advertises on another origin: they must use `https` and pass the private-network checks, or they're ignored. An internal or `http` identity provider needs a `TRUSTED_CUSTOM_HOSTS` entry.
+- Endpoints set in gateway environment variables (OpenTelemetry, a custom S3 log store and so on) need no change, per the 2.36.0 notes.
 
 ## Future work
 

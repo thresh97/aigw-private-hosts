@@ -245,7 +245,7 @@ What this means:
 **Webhook guardrail URLs (gateway)**
 
 Tested 2026-10-13 against 2.27.0 on EKS, with a webhook guardrail (`default.webhook`, `failOnError: true`) per cell
-and host form (step 3b), and separately with a real webhook in the gateway's own namespace (article `aigw-byo-guardrail`).
+and host form (step 3b), and separately with a real webhook in the gateway's own namespace.
 
 | Webhook URL | Not in env | In env |
 |---|---|---|
@@ -287,6 +287,22 @@ kit's mock; one run, one entry per form.
 - A refused Vault address isn't an error to the client: the gateway logs it and skips the mapping, and the request goes
   upstream without the mapped value.
 - Not tested: wildcard entries, private IP literals, Azure Key Vault URLs.
+
+**MCP auth URL on a public host, management plane (tested 2026-12-17, SCM admin API; lab gateway 2.36.0).** Creating an MCP integration with `auth_type: oauth_client_credentials` and `token_endpoint` `https://login.microsoftonline.com/<tenant id>/oauth2/v2.0/token` was refused (HTTP 400) with `Invalid or unsafe custom host: <token endpoint URL> is not in your organisation's allowed hosts`. After `login.microsoftonline.com` was added to the org egress allowlist, the same request succeeded. So the rule in the next section ("public hosts included") also covers this MCP auth URL, and it's checked when the integration is saved, before any gateway sees it. Two traps on the way: `airs-cli gateway egress-allowlist create` prints a status line before its JSON, so piping it to `jq` makes a successful create look like an error; and a second create of the same domain is refused with HTTP 400 `AB01`. `airs-cli gateway egress-allowlist list` returns at most 20 entries ("the API offers no continuation"); `GET /ai_gw/admin/v2/egress-allowlist?page_size=100` returns them all, so check there before concluding a domain is missing. Not checked: `external_auth_config` endpoints and `jwt_validation.jwksUri` (the same check is likely; add the IdP host before saving either).
+
+**Private MCP host: the SCM list doesn't replace `TRUSTED_CUSTOM_HOSTS` (tested 2026-12-17, gateway 2.36.0 on AKS).** The gateway had `TRUSTED_CUSTOM_HOSTS=*.mcp-echo.svc`, and the org list already had `echo.mcp-echo.svc`. Two MCP integrations (auth none) pointed at the same in-cluster Service:
+
+| Upstream URL | Save, no SCM entry | Save, with SCM entry | MCP `initialize` through the gateway |
+|---|---|---|---|
+| `http://echo.mcp-echo.svc:8080/mcp` (in env) | – (already listed) | saved | **200** from the server |
+| `http://echo.mcp-echo.svc.cluster.local:8080/mcp` (not in env) | refused, `not in your organisation's allowed hosts` | saved | **500** `Failed to restore session`; gateway log `SSRF block: DNS resolution rejected` |
+| `http://echo.mcp-echo:8080/mcp` (`<svc>.<ns>`) | refused, `Validation failed … Invalid value` (`url`) | still refused | – |
+
+- **On 2.36.0 a private host needs both lists**: the org egress allowlist so the integration can be saved, and `TRUSTED_CUSTOM_HOSTS` so the gateway will call it. The SCM list alone gives an integration that saves and then fails at the first call. *(image inspection)* The 2.36.0 bundle still has no reference to the egress allowlist; its DNS lookup drops private addresses unless the host is trusted through `TRUSTED_CUSTOM_HOSTS` (or the built-in provider list).
+- **Public hosts need only the SCM list.** Nothing on the gateway side changes for them.
+- **Save-time changes since 2026-10:** `.svc.cluster.local` hosts are now refused without a list entry (2026-10: saved), and a `<svc>.<ns>` host fails URL validation whatever the list says. Not tested: whether `<svc>.<ns>.svc` saves without an entry (the test tenant's entry had been seeded).
+- The MCP path got as far as DNS for a `.svc.cluster.local` name, so the blocked-suffix list didn't stop it there, as on 2.26.0. With an env entry covering that name it would likely work; not tested.
+- `airs-cli gateway egress-allowlist delete` refuses to run non-interactively without `--force`.
 
 ### Changes since 2.35.0 (release notes and docs, not yet tested)
 

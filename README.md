@@ -22,6 +22,8 @@ It deploys a mock LLM into the gateway's Kubernetes cluster, creates AI Gateway 
 every kind of private address (IP, cluster DNS, VPC DNS), and calls each one through the gateway. The mock's reply
 names the address the gateway dialled, so every result is observed, not inferred.
 
+Not covered here: the network egress the gateway itself needs (control plane, management plane, image registries, model pricing) through a firewall or proxy; see `aigw-hybrid-egress`. A custom host on both trust lists still has to be reachable through your network.
+
 ## Why?
 
 SCM refuses to save an integration whose custom host is a private IP or internal name (AB01), and used to offer no way
@@ -34,14 +36,15 @@ still has its own trust list. It isn't obvious which one does what, so this kit 
 
 ## Summary
 
-Tested on gateway 2.26.0 (2026-10-06) and 2.27.0 (2026-10-09), in two lab tenants; behaviour may change in later releases. Details are in
-[Findings](#findings), which also covers webhook guardrail URLs (2.27.0, 2026-10-13). They follow the same call rules,
-but SCM saves any webhook URL, so the SCM column doesn't apply to them.
+Tested on gateway 2.26.0 (2026-10-06) and 2.27.0 (2026-10-09), in two lab tenants, and the open cells again on 2.36.0
+(2026-12-17, AKS); behaviour may change in later releases. Details are in [Findings](#findings), which also covers
+webhook guardrail URLs (2.27.0, 2026-10-13; 2.36.0, 2026-12-17). They follow the same call rules. In 2026-10 SCM saved
+any webhook URL; by 2026-12-17 it checks them against the allowlist like any other custom host.
 
 | | SCM org allowlist | `TRUSTED_CUSTOM_HOSTS` env var |
 |---|---|---|
 | **Where it's set** | SCM UI or the egress-allowlist API (per org) | Gateway deployment, e.g. Helm values (per gateway); needs a redeploy |
-| **What it affects** | Whether an integration with a private custom host can be **saved** (or its base URL edited) | Whether the gateway will **call** a private custom host |
+| **What it affects** | Whether an integration (or webhook guardrail) with a custom host can be **saved** (or its base URL edited); by 2026-12 this covers every host, public or private | Whether the gateway will **call** a private custom host |
 | **When it's checked** | Save time, in the control plane | Every request, in the gateway |
 | **Effect on calls** | None: adding or removing entries doesn't change what the gateway calls | Decides it, apart from a built-in denylist |
 | **Entry format** | One host per entry: exact host, IP literal or `*.wildcard` (no CIDR, port or scheme) | Comma-separated: exact hosts, IPs and `*.wildcards` (matched by name suffix; a CIDR had no effect) |
@@ -51,10 +54,11 @@ In practice:
 | To use a private… | SCM allowlist | `TRUSTED_CUSTOM_HOSTS` |
 |---|---|---|
 | IP address (pod, ClusterIP, VPC) | **required** (to save) | **required** (to call) |
-| In-cluster service as `<svc>.<ns>.svc` or `<svc>.<ns>` | not needed | **required** |
+| In-cluster service as `<svc>.<ns>.svc` | **required** (to save; 2026-10: not needed) | **required** (to call) |
+| In-cluster service as `<svc>.<ns>` | 2026-12: fails SCM URL validation whatever the list says (2026-10: saved, no entry) | **required** |
 | Private DNS name outside the gateway denylist (e.g. `.corp`, `.lan`) | **required** (to save) | **required** (to call)¹ |
-| `*.svc.cluster.local`, `*.compute.internal`, `*.ec2.internal` | `cluster.local` saves without an entry; the others need one | **never works**: the gateway refuses these even when trusted |
-| Public host | **may be required** (see below: newer SCM behaviour) | not needed |
+| `*.svc.cluster.local`, `*.compute.internal`, `*.ec2.internal` | **required** (to save; 2026-10: `cluster.local` saved without one) | LLM hosts and webhook URLs: **never work**, the gateway refuses these even when trusted. MCP hosts: `.svc.cluster.local` **works** when trusted (2.26.0, 2.36.0) |
+| Public host | **required** (to save; 2026-10: not needed) | not needed |
 
 ¹ With an env entry, the gateway passed its trust check for `.corp`, `.lan` and `.internal` names but stopped at DNS
 lookup (the test names don't exist), so no request was actually delivered for this row.
@@ -200,7 +204,7 @@ the egress allowlist; `TRUSTED_CUSTOM_HOSTS` is its only custom-host trust setti
 |---|---|---|
 | Public hostname or public IP | saved (2026-10; since then refused, see [Changes since 2.35.0](#changes-since-2350-release-notes-and-docs-not-yet-tested)) | – |
 | Private IP (ClusterIP, pod IP), `127.0.0.1` | refused (AB01) | saved (exact IP only; a neighbouring IP is still refused) |
-| `*.svc`, `*.svc.cluster.local`, `<svc>.<ns>` | saved | – |
+| `*.svc`, `*.svc.cluster.local`, `<svc>.<ns>` | saved (2026-10; by 2026-12-17 `.svc` and `.svc.cluster.local` are refused and `<svc>.<ns>` fails URL validation, see below) | – |
 | `*.compute.internal`, `*.ec2.internal`, other `.internal`, `.corp`, `.lan`, `localhost` | refused (AB01) | saved (exact or `*.` wildcard; `*.example.corp` also matched `example.corp`) |
 | Edit the base URL of a saved private-IP integration (even unchanged) after its SCM entry is removed | refused (AB01) | – |
 | Edit only the description of that integration | allowed | – |
@@ -240,7 +244,7 @@ What this means:
 - **Don't trust loopback.** `127.0.0.1` or `localhost` in `TRUSTED_CUSTOM_HOSTS` (plus an SCM entry) lets an integration reach whatever listens on the gateway pod's own loopback.
 - **Secret reference Vault addresses are different too** (2.35.0): trusted `.svc.cluster.local` names work there; see
   below.
-- **MCP is different.** *(2.26.0 only)* In the same deployment, MCP servers on `*.<gateway-namespace>.svc.cluster.local` work through the gateway's MCP endpoint with an env wildcard, so this denylist doesn't apply to the MCP path. Not tested further here.
+- **MCP is different.** In the same deployment (2.26.0), MCP servers on `*.<gateway-namespace>.svc.cluster.local` work through the gateway's MCP endpoint with an env wildcard, so this denylist doesn't apply to the MCP path. Confirmed on 2.36.0 (2026-12-17) for a `.svc.cluster.local` MCP host in another namespace; see below.
 
 **Webhook guardrail URLs (gateway)**
 
@@ -256,7 +260,7 @@ and host form (step 3b), and separately with a real webhook in the gateway's own
 | `*.svc.cluster.local`, `*.compute.internal` | refused, "rejected by SSRF policy" | **still refused**, with exact or wildcard entries |
 | SCM entry only, any form | as "not in env" | – |
 
-- **SCM doesn't check webhook URLs.** It saved every one of them, including private IPs and `*.compute.internal` names
+- **SCM didn't check webhook URLs** (2026-10; no longer true by 2026-12-17, see below). It saved every one of them, including private IPs and `*.compute.internal` names
   with no allowlist entry.
 - The gateway reports the reason as `Webhook error: <reason>` in the guardrail result. A refused or failed webhook
   gives 446 with `failOnError: true`, and 200 with no webhook rule applied with `failOnError: false`. The mock received
@@ -300,15 +304,31 @@ kit's mock; one run, one entry per form.
 
 - **On 2.36.0 a private host needs both lists**: the org egress allowlist so the integration can be saved, and `TRUSTED_CUSTOM_HOSTS` so the gateway will call it. The SCM list alone gives an integration that saves and then fails at the first call. *(image inspection)* The 2.36.0 bundle still has no reference to the egress allowlist; its DNS lookup drops private addresses unless the host is trusted through `TRUSTED_CUSTOM_HOSTS` (or the built-in provider list).
 - **Public hosts need only the SCM list.** Nothing on the gateway side changes for them.
-- **Save-time changes since 2026-10:** `.svc.cluster.local` hosts are now refused without a list entry (2026-10: saved), and a `<svc>.<ns>` host fails URL validation whatever the list says. Not tested: whether `<svc>.<ns>.svc` saves without an entry (the test tenant's entry had been seeded).
-- The MCP path got as far as DNS for a `.svc.cluster.local` name, so the blocked-suffix list didn't stop it there, as on 2.26.0. With an env entry covering that name it would likely work; not tested.
+- **Save-time changes since 2026-10:** `.svc.cluster.local` hosts are now refused without a list entry (2026-10: saved), and a `<svc>.<ns>` host fails URL validation whatever the list says. `<svc>.<ns>.svc` also needs an entry now (next paragraph).
+- The MCP path got as far as DNS for a `.svc.cluster.local` name, so the blocked-suffix list didn't stop it there, as on 2.26.0. With an env entry covering that name it works (next paragraph).
 - `airs-cli gateway egress-allowlist delete` refuses to run non-interactively without `--force`.
+
+**Open cells on 2.36.0 (tested 2026-12-17, gateway 2.36.0 on AKS).** One variable per cell; the gateway started with `TRUSTED_CUSTOM_HOSTS=*.mcp-echo.svc,<one other host>`, and the env entries below were added for one rollout and then removed. MCP integrations used auth none and were called with `initialize` and `tools/call`. Allowlist entries were added only for the run.
+
+| Cell | Save without an SCM entry | Save with an SCM entry | Call, host not in env | Call, host in env |
+|---|---|---|---|---|
+| MCP host `<svc>.<ns>.svc`, namespace with no entry and none seeded | **refused**, `not in your organisation's allowed hosts` | saved | **500** `Failed to restore session`; gateway log `SSRF block: DNS resolution rejected` | **200**, tool call answered (`*.<ns>.svc`) |
+| MCP host `<svc>.<ns>.svc.cluster.local` | refused | saved | 500, same SSRF block | **200**, tool call answered (`*.<ns>.svc.cluster.local`) |
+| Webhook guardrail URL `http://<svc>.<ns>.svc:8080/` (workspace guardrail, `target: mcp_tools`, mapped onto an MCP integration) | **refused**, HTTP 400 `AB01` `not in your organisation's allowed hosts` | saved | – | **reached**: the webhook got the before and after hooks of each `tools/call` |
+| Public MCP server, public HTTPS URL, not on the list | **refused**, same message | – (control: a listed public MCP host saved) | – | – |
+
+- **SCM now checks every custom host at save**, including `<svc>.<ns>.svc` names (2026-10: saved without an entry) and webhook guardrail URLs (2026-10: never checked). So on 2.36.0 an in-cluster MCP server or webhook needs both lists, like a private IP.
+- **The call is still decided by `TRUSTED_CUSTOM_HOSTS` alone.** After the webhook's allowlist entry was deleted, with the guardrail still saved, the next tool call still reached the webhook.
+- **A trusted `.svc.cluster.local` MCP host works on 2.36.0**, as on 2.26.0: the blocked-suffix list doesn't apply on the MCP path. For LLM integration hosts and webhook URLs the 2.27.0 result ("never works") stands; not re-tested on 2.36.0.
+- `airs-cli gateway guardrails create` reports this refusal only as `API error 400 (errorCode: AB01)`; the API response body carries the reason.
+- A save straight after adding an allowlist entry was sometimes still refused; it went through 6 to 17 s later. Retry before concluding the entry doesn't match.
+- Not tested: a webhook URL the env doesn't cover, on 2.36.0; org-level (admin API) guardrails; webhooks on the LLM path.
 
 ### Changes since 2.35.0 (release notes and docs, not yet tested)
 
 From the gateway release notes for 2.35.0 (2026-12-03) and 2.36.0 (2026-12-10) and the [custom hosts docs](https://portkey.ai/docs/product/ai-gateway/custom-hosts) as updated on 2026-12-10. None of this has been re-tested with this kit yet; the scenarios for it are prepared (`retest.sh`, the `port`/`portx` cells).
 
-- **Public hosts and the SCM list.** The docs now say a custom host saved on a provider, model or config must be on the org's egress allowlist, public hosts included. In one lab tenant on 2026-12-07 an MCP integration with a public URL was refused (AB01) until its host was added, while public hosts the allowlist had been seeded with (entries described "Seeded from existing configuration") saved. The 2026-10 result above ("public host: saved") predates this.
+- **Public hosts and the SCM list.** The docs now say a custom host saved on a provider, model or config must be on the org's egress allowlist, public hosts included. In one lab tenant on 2026-12-07 an MCP integration with a public URL was refused (AB01) until its host was added, while public hosts the allowlist had been seeded with (entries described "Seeded from existing configuration") saved. The 2026-10 result above ("public host: saved") predates this. Confirmed on 2026-12-17 for a public MCP server and a public HTTPS URL (see [Open cells on 2.36.0](#findings)).
 - **IP literals are checked when the connection opens (2.36.0).** Requests sent straight to an IP address get the same private-network checks as hostnames at connection time; a private IP needs a `TRUSTED_CUSTOM_HOSTS` entry. This kit already saw private IPs refused without one (request-time check).
 - **Blocked ports (2.36.0).** A private target on a blocked non-HTTP port (for example 9000, 9200, 5432, 6379) needs the exact `<host>:<port>` in `TRUSTED_CUSTOM_HOSTS`, even for a hostname that's already trusted; an exact `host:port` entry is a new entry format. HTTP ports (80, 443, 8000, 8080, 8443) are unaffected, which covers this kit's mock (8080).
 - **Built-in provider endpoints.** `TRUSTED_CUSTOM_HOSTS` entries are merged with a built-in list of provider endpoints the gateway always trusts (Bedrock, Azure OpenAI, Vertex AI, the AIRS API and others), so a provider reached over PrivateLink or a private endpoint needs no entry. Hostnames you configure yourself (VPC endpoint URLs, FIPS or sovereign-cloud hosts) still do.

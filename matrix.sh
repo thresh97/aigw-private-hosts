@@ -34,9 +34,9 @@ TSG=$(cred mgmtTsgId)
 TAG=${TAG:-aigw-private-hosts}
 PUBLIC_URL=${PUBLIC_URL:-https://httpbin.org/anything}
 ALLOW=https://api.apps.paloaltonetworks.com/ai_gw/admin/v2/egress-allowlist
-# airs-cli 9.x renamed the `aigateway` command group to `gateway`; AIRS_TENANT (optional) pins the registered tenant so a
+# airs-cli 9.5.0 renamed the `aigateway` command group to `gateway`; AIRS_TENANT (optional) pins the registered tenant so a
 # different selected tenant is never touched by accident.
-GRP=aigateway; airs-cli aigateway --help >/dev/null 2>&1 || GRP=gateway
+GRP=gateway
 TEN=(); [ -z "${AIRS_TENANT:-}" ] || TEN=(--tenant "$AIRS_TENANT")
 AI=(airs-cli --quiet "$GRP" ${TEN[@]+"${TEN[@]}"} integrations)
 GW=(airs-cli --quiet "$GRP" ${TEN[@]+"${TEN[@]}"})
